@@ -1,0 +1,14 @@
+{
+  "elbow_to_wrist_mm": null,
+  "wrist_to_led_mm": null,
+  "elbow": {
+    "angle_at_90_deg": null,
+    "degrees_per_command": 1.0
+  },
+  "wrist": {
+    "angle_at_90_deg": null,
+    "degrees_per_command": 1.0
+  },
+  "hand_gain_mm": 80,
+  "fixed_roll_command": 90
+}
