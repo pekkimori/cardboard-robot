@@ -86,7 +86,7 @@ Existing calibrations with a forward-facing roll shaft can still use `wrist_to_l
 
 ### Jog and measure the joints
 
-Run [arm_serial.py](arm_serial.py) on the computer connected to the Uno. The script can be copied on its own and requires only Python, `pyserial`, and the existing four-servo sketch. Close the webcam controller and Arduino Serial Monitor first.
+Upload the current [robot_arm.ino](robot_arm/robot_arm.ino) once. Then run [arm_serial.py](arm_serial.py) on the computer connected to the Uno. The script requires Python and `pyserial`. Close the webcam controller and Arduino Serial Monitor first.
 
 ```sh
 python3 -m pip install pyserial
@@ -96,10 +96,10 @@ python3 arm_serial.py --port /dev/cu.usbmodem1101
 
 Use the port shown by `list_ports`. On Windows, open PowerShell in the repo folder and run `py arm_serial.py --port COM4`, replacing `COM4` with the listed port. Enter the jog commands in the same PowerShell window. If you already installed the controller dependencies in `.venv`, use its Python to run the script.
 
-1. Support the arm and give the links clearance before running the script. The first enable sends every servo to its home command. If the arm already binds at home, disconnect servo power and correct the home alignment before jogging.
+1. Support the arm and give the links clearance. The jogger opens without enabling the servos, so you can edit their startup positions before moving. The first jog enables every servo at its saved home command.
 2. Enter `1` for elbow bend, `2` for wrist bend, `3` for wrist rotation, or `4` for base yaw. Enter `+` or `-` for a single command-degree step, or `+5` or `-5` for five. The prompt shows the selected joint's command and firmware limits. Use a protractor or reference marks to measure the physical angle.
 3. Enter a command like `1+5 2-3` to move the elbow and wrist bend together. The jogger displays all four commands after the move. Start with small changes and leave clearance before the cardboard folds or strains. For individual joint limits, return each joint to home before measuring the next one and record the comfortable low and high commands. Press Ctrl+C to interrupt a move or enter `q` to quit at the prompt. The board holds the last position while powered.
-4. Enter the measured limits in the `JOINTS` table of [robot_arm.ino](robot_arm/robot_arm.ino) and upload it again. The row format is `{pin, minimum, home, maximum}`. The sketch checks that `0 <= minimum <= home <= maximum <= 180`.
+4. Select a joint and enter `limits 75 100` to save a minimum of 75 and a maximum of 100. Enter `limits 75 100 88` to also set its startup command to 88. The limits must contain the home command and, once the servos have been enabled, the current command. Move inside the new range before narrowing it. The Uno saves the settings in EEPROM and uses them after a reset, including in webcam control. The `JOINTS` table in the sketch supplies defaults before the first save.
 5. For 3D IK, measure the signed angle at two distinct commands within that range. Set `degrees_per_command` to the physical angle change divided by the command change. For elbow, wrist bend, and base, use the measured angle at command 90 for `angle_at_90_deg`. If neither measurement is at 90, project to it using the measured scale. For wrist rotation, record the command where the LED extends straight forward as `wrist_swivel.reference_command`.
 
 ## Run with the arm
@@ -112,6 +112,6 @@ Use the port shown by `list_ports`. On Windows, open PowerShell in the repo fold
 .venv/bin/python vision_controller.py --port /dev/cu.usbmodem1101 --ik-3d --calibration arm_calibration.json
 ```
 
-For direct control, pass only `--port` and the port name. Adjust the travel limits in the sketch's `JOINTS` table. The controller reads those limits when it enables the arm. The sketch moves each servo toward its target in one-degree steps and holds the last commanded position if valid moves stop arriving.
+For direct control, pass only `--port` and the port name. Set the travel limits in the jogger. The controller reads those limits when it enables the arm. The sketch moves each servo toward its target in one-degree steps and holds the last commanded position if valid moves stop arriving.
 
 The Python controller and Arduino sketch use the same serial order. A move is `M <elbow> <wrist bend> <wrist roll> <base yaw> <LED bit>`. The `ARMED` reply reports current command, minimum, and maximum for each servo in that order.

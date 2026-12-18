@@ -1,3 +1,4 @@
+#include <EEPROM.h>
 #include <Servo.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +33,29 @@ const uint8_t LED_PIN = 8;
 const unsigned long MOVE_TIMEOUT_MS = 500;
 const unsigned long STEP_INTERVAL_MS = 25;  // At most 40 commanded degrees/sec.
 
+struct JointLimits {
+  uint8_t minimum;
+  uint8_t home;
+  uint8_t maximum;
+
+  bool valid() const {
+    return minimum <= home && home <= maximum && maximum <= 180;
+  }
+};
+
+struct SavedLimits {
+  uint16_t signature;
+  JointLimits joints[JOINT_COUNT];
+};
+
+bool saveLimits(uint8_t joint, const JointLimits &updated);
+
+// Write a complete copy to the inactive bank before selecting it.
+const int LIMIT_BANK_SELECTOR = 0;
+const uint16_t LIMITS_SIGNATURE = 0x4A31;
+uint8_t activeLimitBank = 0xFF;
+JointLimits limits[JOINT_COUNT];
+
 Servo servos[JOINT_COUNT];
 uint8_t currentAngle[JOINT_COUNT];
 uint8_t targetAngle[JOINT_COUNT];
@@ -43,11 +67,72 @@ char line[32];
 uint8_t lineLength = 0;
 bool discardLine = false;
 
+int limitBankAddress(uint8_t bank) {
+  return LIMIT_BANK_SELECTOR + 1 + bank * sizeof(SavedLimits);
+}
+
+bool loadLimitBank(uint8_t bank) {
+  SavedLimits saved;
+  EEPROM.get(limitBankAddress(bank), saved);
+  if (saved.signature != LIMITS_SIGNATURE) {
+    return false;
+  }
+  for (uint8_t i = 0; i < JOINT_COUNT; ++i) {
+    if (!saved.joints[i].valid()) {
+      return false;
+    }
+  }
+  memcpy(limits, saved.joints, sizeof(limits));
+  activeLimitBank = bank;
+  return true;
+}
+
+bool saveLimits(uint8_t joint, const JointLimits &updated) {
+  if (memcmp(&limits[joint], &updated, sizeof(updated)) == 0) {
+    return true;
+  }
+  const uint8_t bank = activeLimitBank == 0 ? 1 : 0;
+  SavedLimits saved = {LIMITS_SIGNATURE, {}};
+  memcpy(saved.joints, limits, sizeof(limits));
+  saved.joints[joint] = updated;
+  const int address = limitBankAddress(bank);
+  EEPROM.put(address, saved);
+  SavedLimits check;
+  EEPROM.get(address, check);
+  if (check.signature != LIMITS_SIGNATURE || memcmp(check.joints, saved.joints, sizeof(limits)) != 0) {
+    return false;
+  }
+  EEPROM.update(LIMIT_BANK_SELECTOR, bank);
+  if (EEPROM.read(LIMIT_BANK_SELECTOR) != bank) {
+    return false;
+  }
+  limits[joint] = updated;
+  activeLimitBank = bank;
+  return true;
+}
+
 void holdPosition() {
   // Cancel pending motion and keep sending servo pulses at the last commanded angles.
   armed = false;
   digitalWrite(LED_PIN, LOW);
   memcpy(targetAngle, currentAngle, sizeof(targetAngle));
+}
+
+void reportJoints(bool status) {
+  Serial.print(status ? F("STATUS") : F("ARMED"));
+  for (uint8_t i = 0; i < JOINT_COUNT; ++i) {
+    Serial.print(' ');
+    Serial.print(currentAngle[i]);
+    Serial.print(' ');
+    Serial.print(limits[i].minimum);
+    Serial.print(' ');
+    Serial.print(limits[i].maximum);
+    if (status) {
+      Serial.print(' ');
+      Serial.print(limits[i].home);
+    }
+  }
+  Serial.println();
 }
 
 void enableMotion() {
@@ -62,34 +147,54 @@ void enableMotion() {
   }
   lastCommand = millis();
   armed = true;
-  // ARMED followed by one current/minimum/maximum triplet per servo.
-  Serial.print(F("ARMED"));
-  for (uint8_t i = 0; i < JOINT_COUNT; ++i) {
-    Serial.print(' ');
-    Serial.print(currentAngle[i]);
-    Serial.print(' ');
-    Serial.print(JOINTS[i].minimum);
-    Serial.print(' ');
-    Serial.print(JOINTS[i].maximum);
-  }
-  Serial.println();
+  reportJoints(false);
 }
 
-// M <elbow> <wrist bend> <wrist roll> <base yaw> <LED bit>
-bool parseMove(const char *cursor, uint8_t *values) {
-  for (uint8_t i = 0; i <= JOINT_COUNT; ++i) {
+bool parseValues(const char *cursor, uint8_t *values, uint8_t count) {
+  for (uint8_t i = 0; i < count; ++i) {
     if (*cursor != ' ' || cursor[1] < '0' || cursor[1] > '9') {
       return false;
     }
     char *end;
     long value = strtol(cursor + 1, &end, 10);
-    if (value > (i == JOINT_COUNT ? 1 : 180)) {
+    if (value > 180) {
       return false;
     }
     values[i] = value;
     cursor = end;
   }
   return *cursor == '\0';
+}
+
+// LIMITS <joint 1–4> <minimum> <home> <maximum>
+void changeLimits(const char *cursor) {
+  uint8_t values[4];
+  if (!parseValues(cursor, values, 4) || values[0] < 1 || values[0] > JOINT_COUNT) {
+    Serial.println(F("ERR Invalid joint or limit commands."));
+    return;
+  }
+  const uint8_t joint = values[0] - 1;
+  const JointLimits updated = {values[1], values[2], values[3]};
+  if (!updated.valid()) {
+    Serial.println(F("ERR Use minimum <= home <= maximum within 0 to 180."));
+    return;
+  }
+  if (armed) {
+    Serial.println(F("ERR Pause the arm before changing its limits."));
+    return;
+  }
+  if (attached && (currentAngle[joint] < updated.minimum || currentAngle[joint] > updated.maximum)) {
+    Serial.println(F("ERR Jog inside the new limits before saving them."));
+    return;
+  }
+  if (!saveLimits(joint, updated)) {
+    Serial.println(F("ERR Could not save limits to EEPROM."));
+    return;
+  }
+  if (!attached) {
+    currentAngle[joint] = updated.home;
+  }
+  reportJoints(true);
 }
 
 void handleLine(const char *command) {
@@ -101,9 +206,18 @@ void handleLine(const char *command) {
     enableMotion();
     return;
   }
+  if (strcmp(command, "STATUS") == 0) {
+    reportJoints(true);
+    return;
+  }
+  if (strncmp(command, "LIMITS ", 7) == 0) {
+    changeLimits(command + 6);
+    return;
+  }
 
+  // M <elbow> <wrist bend> <wrist roll> <base yaw> <LED bit>
   uint8_t values[JOINT_COUNT + 1];
-  if (command[0] != 'M' || !parseMove(command + 1, values)) {
+  if (command[0] != 'M' || !parseValues(command + 1, values, JOINT_COUNT + 1) || values[JOINT_COUNT] > 1) {
     return;
   }
   if (!armed) {
@@ -112,7 +226,7 @@ void handleLine(const char *command) {
   }
 
   for (uint8_t i = 0; i < JOINT_COUNT; ++i) {
-    targetAngle[i] = constrain(values[i], JOINTS[i].minimum, JOINTS[i].maximum);
+    targetAngle[i] = constrain(values[i], limits[i].minimum, limits[i].maximum);
   }
   // Acknowledge the new target immediately. The loop advances the servos on its own timer.
   digitalWrite(LED_PIN, values[JOINT_COUNT] ? HIGH : LOW);
@@ -147,7 +261,14 @@ void setup() {
   digitalWrite(LED_PIN, LOW);
   Serial.begin(115200);
   for (uint8_t i = 0; i < JOINT_COUNT; ++i) {
-    currentAngle[i] = JOINTS[i].home;
+    limits[i] = {uint8_t(JOINTS[i].minimum), uint8_t(JOINTS[i].home), uint8_t(JOINTS[i].maximum)};
+  }
+  const uint8_t bank = EEPROM.read(LIMIT_BANK_SELECTOR);
+  if (bank < 2 && !loadLimitBank(bank)) {
+    loadLimitBank(1 - bank);
+  }
+  for (uint8_t i = 0; i < JOINT_COUNT; ++i) {
+    currentAngle[i] = limits[i].home;
   }
 }
 

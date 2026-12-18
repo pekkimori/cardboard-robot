@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 import re
 import time
+from typing import Optional
 
 
 class Joint(IntEnum):
@@ -27,28 +28,57 @@ class JointState:
     angle: int
     minimum: int
     maximum: int
+    home: Optional[int] = None
 
     def limit(self, command):
         return max(self.minimum, min(self.maximum, command))
 
 
 def board_reply(port):
-    reply = port.read_until(b"\n", size=64)
+    reply = port.read_until(b"\n", size=80)
     if not reply.endswith(b"\n"):
-        raise RuntimeError("Arduino did not respond. Check the port and uploaded sketch.")
+        raise RuntimeError("Arduino did not respond. Check the port and upload the current robot_arm.ino.")
     return reply.split()
+
+
+def joint_reply(fields, label, width):
+    expected_fields = 1 + width * len(Joint)
+    if len(fields) != expected_fields or fields[0] != label:
+        raise RuntimeError("Unexpected Arduino response. Upload the current robot_arm.ino.")
+    joints = [JointState(*map(int, fields[i:i + width])) for i in range(1, expected_fields, width)]
+    if not all(0 <= j.minimum <= j.angle <= j.maximum <= 180
+               and (j.home is None or j.minimum <= j.home <= j.maximum) for j in joints):
+        raise RuntimeError("The Arduino reported joint commands outside their limits.")
+    return joints
 
 
 def arm_board(port):
     port.write(b"ARM\n")
+    return joint_reply(board_reply(port), b"ARMED", 3)
+
+
+def board_status(port):
+    port.write(b"STATUS\n")
+    return joint_reply(board_reply(port), b"STATUS", 4)
+
+
+def set_limits(port, selected, joint, arguments):
+    if len(arguments) not in (2, 3) or not all(re.fullmatch(r"[0-9]{1,3}", arg) for arg in arguments):
+        raise ValueError("Enter limits MIN MAX or limits MIN MAX HOME.")
+    minimum, maximum = map(int, arguments[:2])
+    home = int(arguments[2]) if len(arguments) == 3 else joint.home
+    if not 0 <= minimum <= home <= maximum <= 180:
+        raise ValueError("Use 0 <= minimum <= home <= maximum <= 180.")
+
+    stop_board(port)
+    port.write(f"LIMITS {selected + 1} {minimum} {home} {maximum}\n".encode("ascii"))
     fields = board_reply(port)
-    # The firmware reports its current command, minimum, and maximum for each joint.
-    expected_fields = 1 + 3 * len(Joint)
-    if len(fields) != expected_fields or fields[0] != b"ARMED":
-        raise RuntimeError("Unexpected Arduino response. Upload the four-servo robot_arm.ino.")
-    joints = [JointState(*map(int, fields[i:i + 3])) for i in range(1, expected_fields, 3)]
-    if not all(0 <= j.minimum <= j.angle <= j.maximum <= 180 for j in joints):
-        raise RuntimeError("Check the joint angles in the Arduino JOINTS table.")
+    if fields[:1] == [b"ERR"]:
+        raise ValueError(b" ".join(fields[1:]).decode("ascii"))
+    joints = joint_reply(fields, b"STATUS", 4)
+    saved = joints[selected]
+    if (saved.minimum, saved.maximum, saved.home) != (minimum, maximum, home):
+        raise RuntimeError("The Arduino reported different limits after saving.")
     return joints
 
 
@@ -96,8 +126,8 @@ def jog_to(port, angles, step_count):
             raise RuntimeError("Arduino paused during the jog.")
     time.sleep(max(0, remaining))
 
-    joints = arm_board(port)
     stop_board(port)
+    joints = board_status(port)
     actual = [joint.angle for joint in joints]
     if actual != angles:
         raise RuntimeError(f"Arduino reported {actual} after jogging toward {angles}.")
@@ -106,14 +136,15 @@ def jog_to(port, angles, step_count):
 
 def jog_joints(port):
     selected = Joint.ELBOW
-    joints = arm_board(port)
     stop_board(port)
+    joints = board_status(port)
     print("1 Elbow bend  |  2 Wrist bend  |  3 Wrist rotation  |  4 Base yaw")
     print("Enter + or - for one degree, +5 for five, or 1+5 2-3 to move two joints together.")
+    print("Enter limits MIN MAX to save new limits. Add HOME after MAX to set the startup command.")
     print("Enter q to quit or press Ctrl+C to stop a move.")
     while True:
         joint = joints[selected]
-        action = input(f"{JOINT_NAMES[selected]} at {joint.angle} [{joint.minimum}–{joint.maximum}] > ")
+        action = input(f"{JOINT_NAMES[selected]} at {joint.angle} [{joint.minimum}–{joint.maximum}], home {joint.home} > ")
         action = action.strip().lower()
         if action == "q":
             return
@@ -122,13 +153,22 @@ def jog_joints(port):
             continue
         if not action:
             continue
+        command, *arguments = action.split()
+        if command == "limits":
+            try:
+                joints = set_limits(port, selected, joint, arguments)
+            except ValueError as error:
+                print(error)
+            else:
+                print(f"Saved {JOINT_NAMES[selected].lower()} limits on the Uno.")
+            continue
         try:
             offsets = jog_offsets(action, selected)
         except ValueError as error:
             print(error)
             continue
 
-        joints = arm_board(port)
+        joints = board_status(port)
         requested = [joint.angle + offsets.get(key, 0) for key, joint in zip(Joint, joints)]
         angles = [joint.limit(angle) for joint, angle in zip(joints, requested)]
         limited = [name for name, target, request in zip(JOINT_NAMES, angles, requested) if target != request]
@@ -136,9 +176,9 @@ def jog_joints(port):
             print(f"Firmware limit on {', '.join(limited)}.")
         step_count = max(abs(target - joint.angle) for target, joint in zip(angles, joints))
         if step_count == 0:
-            stop_board(port)
             continue
 
+        arm_board(port)
         joints = jog_to(port, angles, step_count)
         print("  |  ".join(f"{name} {joint.angle}" for name, joint in zip(JOINT_NAMES, joints)))
 
