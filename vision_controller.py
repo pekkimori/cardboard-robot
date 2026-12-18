@@ -13,7 +13,8 @@ import cv2
 import mediapipe as mp
 import serial
 
-from spatial_ik import Joint, PREVIEW_GEOMETRY, read_geometry
+from arm_serial import Joint, JointState, arm_board, move_board, stop_board
+from spatial_ik import PREVIEW_GEOMETRY, read_geometry
 
 MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/"
@@ -46,16 +47,6 @@ class HandPose:
     index_pinch: float
     middle_pinch: float
     palm_length: float
-
-
-@dataclass(frozen=True)
-class JointState:
-    angle: int
-    minimum: int
-    maximum: int
-
-    def limit(self, command):
-        return max(self.minimum, min(self.maximum, command))
 
 
 def tip_target(pose, neutral, origin, geometry):
@@ -143,47 +134,10 @@ def joint_targets(pose, neutral, joints):
     ]
 
 
-def board_reply(port):
-    reply = port.read_until(b"\n", size=64)
-    if not reply.endswith(b"\n"):
-        raise RuntimeError("Arduino did not respond. Check the port and uploaded sketch.")
-    return reply.split()
-
-
-def arm_board(port, preview_angles):
-    if port is None:
-        # A legacy calibration can specify a fixed roll outside the stock preview travel.
-        return [JointState(angle, min(angle, low), max(angle, high))
-                for angle, (low, high) in zip(preview_angles, PREVIEW_LIMITS)]
-
-    port.write(b"ARM\n")
-    fields = board_reply(port)
-    # The firmware reports its current command, minimum, and maximum for each joint.
-    expected_fields = 1 + 3 * len(Joint)
-    if len(fields) != expected_fields or fields[0] != b"ARMED":
-        raise RuntimeError("Unexpected Arduino response. Upload the four-servo robot_arm.ino.")
-    joints = [JointState(*map(int, fields[i:i + 3])) for i in range(1, expected_fields, 3)]
-    if not all(0 <= j.minimum <= j.angle <= j.maximum <= 180 for j in joints):
-        raise RuntimeError("Check the joint angles in the Arduino JOINTS table.")
-    return joints
-
-
-def move_board(port, angles, led):
-    if port is None:
-        return True
-    commands = " ".join(map(str, angles))
-    port.write(f"M {commands} {int(led)}\n".encode("ascii"))
-    reply = board_reply(port)
-    if reply == [b"PAUSED"]:
-        return False
-    if reply != [b"OK"]:
-        raise RuntimeError("Unexpected Arduino response while moving.")
-    return True
-
-
-def stop_board(port):
-    if port is not None:
-        port.write(b"STOP\n")
+def preview_joints(angles):
+    # Legacy calibrations can hold wrist rotation outside the stock preview travel.
+    return [JointState(angle, min(angle, low), max(angle, high))
+            for angle, (low, high) in zip(angles, PREVIEW_LIMITS)]
 
 
 def draw_preview(frame, landmarks, title, angles, led, geometry, turning_base, requested_tip=None):
@@ -210,12 +164,12 @@ def draw_preview(frame, landmarks, title, angles, led, geometry, turning_base, r
     if geometry is None:
         gesture_hint = "Base  Pinch thumb + middle finger and move sideways"
     elif geometry.fixed_roll_command is not None:
-        gesture_hint = "Depth  Change palm distance | Roll held by calibration"
+        gesture_hint = "Depth  Change palm distance | Wrist rotation held by calibration"
     else:
-        gesture_hint = "Depth  Change palm distance | Roll  Tilt palm"
+        gesture_hint = "Depth  Change palm distance | Wrist rotation  Tilt palm"
     lines = [
         title,
-        f"Target  Elbow {elbow}   Wrist {wrist}   Roll {rotation}   Base {base}   LED {'ON' if led else 'OFF'}",
+        f"Target  Elbow {elbow}   Wrist {wrist}   Rotate {rotation}   Base {base}   LED {'ON' if led else 'OFF'}",
         gesture_hint,
         "Space  Enable / pause     Q or Esc  Quit",
     ]
@@ -384,7 +338,7 @@ def control_loop(capture, tracker, port, geometry=None):
                 led = False
             elif pose is not None:
                 # Re-anchor to the board's held commands and the hand's current pose on enable.
-                joints = arm_board(port, angles)
+                joints = arm_board(port) if port is not None else preview_joints(angles)
                 angles = [joint.angle for joint in joints]
                 requested_tip = None
                 limited = False

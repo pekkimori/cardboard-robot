@@ -1,17 +1,10 @@
-"""Tip position and wrist roll for a four-servo arm."""
+"""Tip position and wrist rotation for a four-servo arm."""
 
 from dataclasses import dataclass
-from enum import IntEnum
 import json
 import math
 
-
-class Joint(IntEnum):
-    # Order shared by the model, controller, and Arduino serial protocol.
-    ELBOW = 0
-    WRIST = 1
-    ROLL = 2
-    BASE = 3
+from arm_serial import Joint
 
 
 @dataclass(frozen=True)
@@ -38,9 +31,18 @@ class RollCalibration:
 
 
 @dataclass(frozen=True)
+class WristSwivelCalibration:
+    reference_command: int
+    degrees_per_command: float
+    wrist_to_swivel_forward_mm: float
+    wrist_to_swivel_up_mm: float
+    swivel_to_led_mm: float
+
+
+@dataclass(frozen=True)
 class ArmGeometry:
     elbow_to_wrist_mm: float
-    wrist_to_led_mm: float
+    wrist_to_led_mm: float | None
     elbow: AxisCalibration
     wrist: AxisCalibration
     hand_gain_mm: float
@@ -50,28 +52,40 @@ class ArmGeometry:
     depth_gain_mm: float
     roll: RollCalibration | None = None
     fixed_roll_command: int | None = None
+    base_to_elbow_up_mm: float = 0.0
+    wrist_swivel: WristSwivelCalibration | None = None
 
     @property
     def reach_bound_mm(self):
-        tip_length = self.wrist_to_led_mm
+        if self.wrist_swivel is not None:
+            swivel = self.wrist_swivel
+            tip_length = math.hypot(abs(swivel.wrist_to_swivel_forward_mm) + swivel.swivel_to_led_mm,
+                                    swivel.wrist_to_swivel_up_mm)
+        else:
+            tip_length = self.wrist_to_led_mm
         if self.roll is not None:
             tip_length = math.hypot(tip_length, self.roll.led_up_mm, self.roll.led_side_mm)
-        return (math.hypot(self.base_to_elbow_forward_mm, self.led_side_offset_mm)
+        return (math.hypot(self.base_to_elbow_forward_mm, self.led_side_offset_mm,
+                           self.base_to_elbow_up_mm)
                 + self.elbow_to_wrist_mm + tip_length)
 
     def _tip_link(self, roll_command):
-        # Rotate the LED offset around the wrist shaft, then express the tip as an
-        # effective link in the bend plane plus a sideways offset from the base.
-        if self.roll is None:
+        rotation = self.wrist_swivel or self.roll
+        if rotation is None:
             return self.wrist_to_led_mm, 0.0, self.led_side_offset_mm
-        roll = self.roll
-        angle = math.radians((roll_command - roll.reference_command) * roll.degrees_per_command)
+        angle = math.radians((roll_command - rotation.reference_command) * rotation.degrees_per_command)
         sine, cosine = math.sin(angle), math.cos(angle)
-        up = roll.led_up_mm * cosine - roll.led_side_mm * sine
-        side = roll.led_up_mm * sine + roll.led_side_mm * cosine
-        length = math.hypot(self.wrist_to_led_mm, up)
-        bias = math.atan2(up, self.wrist_to_led_mm)
-        return length, bias, self.led_side_offset_mm + side
+        if isinstance(rotation, WristSwivelCalibration):
+            # The swivel is about the wrist's local up axis. Bend rotates this frame afterward.
+            forward = rotation.wrist_to_swivel_forward_mm + rotation.swivel_to_led_mm * cosine
+            up = rotation.wrist_to_swivel_up_mm
+            side = rotation.swivel_to_led_mm * sine
+        else:
+            forward = self.wrist_to_led_mm
+            up = rotation.led_up_mm * cosine - rotation.led_side_mm * sine
+            side = rotation.led_up_mm * sine + rotation.led_side_mm * cosine
+        # Express the LED as a link in the bend plane plus a sideways offset.
+        return math.hypot(forward, up), math.atan2(up, forward), self.led_side_offset_mm + side
 
     def forward(self, commands):
         length, bias, side = self._tip_link(commands[Joint.ROLL])
@@ -82,7 +96,8 @@ class ArmGeometry:
         radial = (self.base_to_elbow_forward_mm
                   + self.elbow_to_wrist_mm * math.cos(elbow)
                   + length * math.cos(wrist))
-        y = self.elbow_to_wrist_mm * math.sin(elbow) + length * math.sin(wrist)
+        y = (self.base_to_elbow_up_mm
+             + self.elbow_to_wrist_mm * math.sin(elbow) + length * math.sin(wrist))
         # At zero yaw, forward is +Z and the sideways LED offset is along +X. +Y points up.
         return radial * sine + side * cosine, y, radial * cosine - side * sine
 
@@ -102,6 +117,12 @@ class ArmGeometry:
     def _solve_bend(self, reach, y, reference, branch, second, bias):
         first = self.elbow_to_wrist_mm
         radius = math.hypot(reach, y)
+        if second <= 1e-9:
+            # The LED projects onto the wrist pivot, so wrist bend cannot move it.
+            if not math.isclose(radius, first, rel_tol=0, abs_tol=1e-9):
+                return None
+            elbow = self.elbow.command(math.degrees(math.atan2(y, reach)), reference[Joint.ELBOW])
+            return elbow, reference[Joint.WRIST]
         # The law of cosines yields two wrist bends. Allow roundoff at the reach boundary.
         cosine = (radius ** 2 - first ** 2 - second ** 2) / (2 * first * second)
         if not -1 - 1e-9 <= cosine <= 1 + 1e-9:
@@ -140,9 +161,10 @@ class ArmGeometry:
             else:
                 yaw = math.atan2(x, z) - math.atan2(side, reach)
                 base_command = self.base.command(math.degrees(yaw), reference[Joint.BASE])
-            # Measure forward reach from the elbow pivot for the two-link solve.
+            # Measure reach and height from the elbow pivot for the two-link solve.
             bend = self._solve_bend(
-                reach - self.base_to_elbow_forward_mm, y, reference, branch, length, bias,
+                reach - self.base_to_elbow_forward_mm, y - self.base_to_elbow_up_mm,
+                reference, branch, length, bias,
             )
             if bend is None:
                 continue
@@ -198,32 +220,56 @@ def read_geometry(path):
             raise ValueError(f"{path}: {name}.degrees_per_command must be nonzero")
         return AxisCalibration(reference, scale)
 
-    first = number(data, "elbow_to_wrist_mm")
-    second = number(data, "wrist_to_led_mm")
-    gain = number(data, "hand_gain_mm")
-    if min(first, second, gain) <= 0:
-        raise ValueError(f"{path}: both lengths and hand_gain_mm must be positive")
-    roll = fixed_roll = None
-    if "roll" in data:
-        fields = data["roll"]
-        command = number(fields, "reference_command", "roll.")
+    def rotation_reference(fields, name):
+        command = number(fields, "reference_command", f"{name}.")
         if type(command) is not int or not 0 <= command <= 180:
-            raise ValueError(f"{path}: roll.reference_command must be an integer from 0 to 180")
-        scale = number(fields, "degrees_per_command", "roll.")
+            raise ValueError(f"{path}: {name}.reference_command must be an integer from 0 to 180")
+        scale = number(fields, "degrees_per_command", f"{name}.")
         if scale == 0:
-            raise ValueError(f"{path}: roll.degrees_per_command must be nonzero")
-        roll = RollCalibration(
-            command, scale, number(fields, "led_up_mm", "roll."), number(fields, "led_side_mm", "roll."),
+            raise ValueError(f"{path}: {name}.degrees_per_command must be nonzero")
+        return command, scale
+
+    first = number(data, "elbow_to_wrist_mm")
+    gain = number(data, "hand_gain_mm")
+    if min(first, gain) <= 0:
+        raise ValueError(f"{path}: elbow_to_wrist_mm and hand_gain_mm must be positive")
+    second = roll = fixed_roll = swivel = None
+    if "wrist_swivel" in data:
+        if "roll" in data or "fixed_roll_command" in data:
+            raise ValueError(f"{path}: wrist_swivel, roll and fixed_roll_command are alternative calibrations")
+        fields = data["wrist_swivel"]
+        command, scale = rotation_reference(fields, "wrist_swivel")
+        swivel_to_led = number(fields, "swivel_to_led_mm", "wrist_swivel.")
+        if swivel_to_led <= 0:
+            raise ValueError(f"{path}: wrist_swivel.swivel_to_led_mm must be positive")
+        swivel = WristSwivelCalibration(
+            command, scale,
+            number(fields, "wrist_to_swivel_forward_mm", "wrist_swivel."),
+            number(fields, "wrist_to_swivel_up_mm", "wrist_swivel."),
+            swivel_to_led,
         )
     else:
-        fixed_roll = data.get("fixed_roll_command")
-        if type(fixed_roll) is not int or not 0 <= fixed_roll <= 180:
-            raise ValueError(f"{path}: include a roll calibration or an integer fixed_roll_command from 0 to 180")
+        second = number(data, "wrist_to_led_mm")
+        if second <= 0:
+            raise ValueError(f"{path}: wrist_to_led_mm must be positive")
+        if "roll" in data:
+            fields = data["roll"]
+            command, scale = rotation_reference(fields, "roll")
+            roll = RollCalibration(
+                command, scale, number(fields, "led_up_mm", "roll."), number(fields, "led_side_mm", "roll."),
+            )
+        else:
+            fixed_roll = data.get("fixed_roll_command")
+            if type(fixed_roll) is not int or not 0 <= fixed_roll <= 180:
+                raise ValueError(f"{path}: include a roll calibration or an integer fixed_roll_command from 0 to 180")
     elbow, wrist = axis("elbow"), axis("wrist")
     base = axis("base")
     forward = number(data, "base_to_elbow_forward_mm")
+    up = number(data, "base_to_elbow_up_mm") if "base_to_elbow_up_mm" in data else 0.0
     side = number(data, "led_side_offset_mm")
     depth = number(data, "depth_gain_mm")
     if depth == 0:
         raise ValueError(f"{path}: depth_gain_mm must be nonzero")
-    return ArmGeometry(first, second, elbow, wrist, gain, base, forward, side, depth, roll, fixed_roll)
+    return ArmGeometry(first, second, elbow, wrist, gain, base, forward, side, depth,
+                       roll=roll, fixed_roll_command=fixed_roll, base_to_elbow_up_mm=up,
+                       wrist_swivel=swivel)

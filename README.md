@@ -1,13 +1,13 @@
 # Four-servo webcam robot arm
 
-The base servo turns the arm left and right. The elbow and wrist bend servos move in the same vertical plane, and the wrist roll servo twists the tip around the wrist shaft.
+The base servo turns the arm left and right. The elbow and wrist bend servos move in the same vertical plane. The last wrist servo swivels the LED around an axis that points up when the wrist is level.
 
 | Servo or output | Arduino Uno pin | Default commands |
 | --- | --- | --- |
 | Base rotation | D9 | 80–100° |
 | Elbow bend | D3 | 80–100° |
 | Wrist bend | D5 | 80–100° |
-| Wrist rotation (roll) | D6 | 75–105° |
+| Wrist rotation | D6 | 75–105° |
 | Tip LED | D8 | On or off |
 
 Connect the servo signal wires to the pins above. Power the four servos from a regulated supply rated for their combined current and connect its ground to Arduino GND. Wire the tip LED with a series resistor. All servos start at command 90 unless you change the home values in [robot_arm.ino](robot_arm/robot_arm.ino).
@@ -24,7 +24,7 @@ Show one hand and press **Space** to capture its neutral position at the current
 | Tilt the palm in the image | Rotate the wrist | Rotate the wrist |
 | Pinch thumb and middle finger, keep the index finger extended, and move sideways | | Turn the base while holding the other joint commands |
 
-In 3D IK, the base and both bend joints work together to position the LED. Wrist roll follows palm tilt, and the solver accounts for any movement of the LED around the roll axis. If the requested tip and roll have no solution within the joint limits, the controller holds the last reachable commands. Keep your palm facing the camera because the depth gesture uses apparent palm size.
+In 3D IK, the base and both bend joints work together to position the LED. Wrist rotation follows palm tilt, and the solver accounts for the resulting movement of the LED. If the requested tip and wrist rotation have no solution within the joint limits, the controller holds the last reachable commands. Keep your palm facing the camera because the depth gesture uses apparent palm size.
 
 In direct control, release the middle-finger pinch to keep the new base angle and resume control of the elbow and wrist from your hand's current pose.
 
@@ -37,7 +37,7 @@ On macOS or Linux:
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python vision_controller.py --preview --ik-3d
+.venv/bin/python vision_controller.py --preview --ik-3d --calibration arm_calibration.json
 ```
 
 On Windows:
@@ -45,36 +45,62 @@ On Windows:
 ```powershell
 py -3 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe vision_controller.py --preview --ik-3d
+.venv\Scripts\python.exe vision_controller.py --preview --ik-3d --calibration arm_calibration.json
 ```
 
 The first run downloads Google's Hand Landmarker model. Use `--camera 1` to select a second camera. Click the preview window to give it keyboard focus. The green dot in the front and top views shows the LED position calculated from the commanded angles. The orange cross shows the hand's requested position. Omit `--ik-3d` to try direct control.
 
-## Calibrate 3D IK
+## Arm geometry and servo calibration
 
-Fill in [arm_calibration.json](arm_calibration.json) with measurements from your arm. The model assumes a vertical base shaft, parallel elbow and wrist bend axes, and a roll shaft extending forward from the wrist bend pivot in the bend plane.
+The measured pose in [arm_calibration.json](arm_calibration.json) is shown below. The drawing uses X forward, Y sideways, and Z up, with coordinates in centimeters. The controller reports lateral X, vertical Y, and forward Z in millimeters relative to the rotating base. Convert drawing coordinates `(x, y, z)` to controller coordinates `(10 × (y − 5), 10 × z, 10 × x)`.
 
-At base command 90, face in the same direction as the arm. Set +Z straight ahead in the bend plane, +X to your right, and +Y up. Use the base shaft as the horizontal origin and the elbow pivot as the height origin.
+| Point | Drawing `(x, y, z)` in cm | Offset from previous point in cm |
+| --- | --- | --- |
+| Base rotation center | `(0, 5, 0)` | |
+| Bottom of elbow support | `(0, 0, 0)` | 5 sideways toward −Y |
+| Elbow bend pivot | `(0, 0, 11)` | 11 up |
+| Wrist bend pivot | `(12, 0, 11)` | 12 forward |
+| Top of wrist drop | `(17, 0, 11)` | 5 forward |
+| Wrist rotation pivot | `(17, 0, 8)` | 3 down |
+| LED | `(22, 0, 8)` | 5 forward |
 
-| Field | What to measure |
+The wrist rotation pivot is 5.83 cm from the wrist bend pivot along a line angled 31.0° below horizontal. In this pose the wrist-to-LED diagonal is 10.44 cm at 16.7° below horizontal. The LED arm is perpendicular to the wrist rotation axis. The controller's reference tip position is `(-50, 80, 220)` mm.
+
+| Field | Meaning |
 | --- | --- |
-| `elbow_to_wrist_mm` | Elbow pivot to wrist bend pivot, measured in the bend plane. |
-| `wrist_to_led_mm` | Distance from the wrist bend pivot to the LED measured **along** the roll shaft. Project the LED center onto the shaft to take this measurement. |
-| `elbow.angle_at_90_deg` | Angle of the elbow-to-wrist link above horizontal when the elbow command is 90. |
-| `wrist.angle_at_90_deg` | Angle of the roll shaft above horizontal when the wrist bend command is 90, minus the elbow-to-wrist link's angle above horizontal at that pose. |
-| `base.angle_at_90_deg` | Yaw at base command 90. Use 0 for the coordinate convention above. Positive yaw turns +Z toward +X. |
-| `base_to_elbow_forward_mm` | Signed distance along Z from the base shaft to the elbow pivot at zero yaw. Positive is forward. |
-| `led_side_offset_mm` | Fixed lateral offset of the bend plane from the base shaft at zero yaw. Positive is to the right. |
-| `roll.reference_command` | Wrist roll command used to measure the two LED offsets below. Start at 90. |
-| `roll.led_up_mm` | LED offset perpendicular to the roll shaft and in the bend plane, measured at the roll reference. Positive points up with the roll shaft horizontal and facing forward. |
-| `roll.led_side_mm` | LED offset from the roll shaft perpendicular to the bend plane, measured at the roll reference. Positive is to the right at zero base yaw. |
-| Each `degrees_per_command` | Signed change in the joint's physical angle divided by the change in servo command. Positive roll turns an upward offset toward the right with the shaft facing forward. |
+| `elbow_to_wrist_mm` | Elbow pivot to wrist bend pivot. |
+| `elbow.angle_at_90_deg` | Angle of the elbow-to-wrist link above horizontal at elbow command 90. |
+| `wrist.angle_at_90_deg` | Angle of the wrist's forward segment relative to the elbow-to-wrist link at wrist bend command 90. |
+| `base.angle_at_90_deg` | Yaw at base command 90. Positive yaw turns drawing +X toward +Y. |
+| `base_to_elbow_forward_mm`, `led_side_offset_mm`, `base_to_elbow_up_mm` | Forward, sideways, and vertical offsets from the base rotation center to the elbow pivot at zero yaw. |
+| `wrist_swivel.reference_command` | Wrist rotation command at which the LED extends straight forward from the rotation pivot. |
+| `wrist_swivel.wrist_to_swivel_forward_mm`, `wrist_swivel.wrist_to_swivel_up_mm` | Forward and vertical offsets from wrist bend pivot to wrist rotation pivot with the wrist frame level. |
+| `wrist_swivel.swivel_to_led_mm` | Distance from the wrist rotation axis to the LED. Positive wrist rotation turns the LED from drawing +X toward +Y when the wrist is level. |
+| Each `degrees_per_command` | Signed change in physical joint angle per servo command degree. Positive elbow and wrist bend raise their forward links. |
 | `hand_gain_mm` | Tip travel for one short frame dimension of hand movement. Start at 80. |
 | `depth_gain_mm` | Depth sensitivity to apparent palm size. Start at 60. A positive value moves the tip along +Z as the hand approaches the camera. |
 
-Enter 0 for measured offsets that are zero. For example, an LED centered on the roll shaft has both `roll.led_up_mm` and `roll.led_side_mm` set to 0. An existing spatial calibration with `fixed_roll_command` still supports 3D IK at that command. To enable active wrist roll, replace that field with the `roll` object and remeasure the wrist geometry and offsets using the table.
+The supplied calibration treats the measured pose as command 90 on all four servos and starts with `degrees_per_command` set to +1. Check the physical home angles and the direction and scale of a small command change on each servo. Enter a negative scale if a servo moves opposite to the direction described above.
 
-Check the model with `--preview --ik-3d --calibration arm_calibration.json` before connecting the arm.
+Existing calibrations with a forward-facing roll shaft can still use `wrist_to_led_mm` for the projection along that shaft and `roll.led_up_mm` and `roll.led_side_mm` for the perpendicular offsets at `roll.reference_command`. Calibrations using `fixed_roll_command` still hold wrist rotation at that command. Both formats default to an elbow-height origin when `base_to_elbow_up_mm` is omitted.
+
+### Measure one joint at a time
+
+Run [arm_serial.py](arm_serial.py) on the computer connected to the Uno. The script can be copied on its own and requires only Python, `pyserial`, and the existing four-servo sketch. Close the webcam controller and Arduino Serial Monitor first.
+
+```sh
+python3 -m pip install pyserial
+python3 -m serial.tools.list_ports
+python3 arm_serial.py --port /dev/cu.usbmodem1101
+```
+
+Use the port shown by `list_ports`. On Windows use `py` in place of `python3` and the listed `COM` port. If you already installed the controller dependencies in `.venv`, use its Python to run the script.
+
+1. Support the arm and give the links clearance before running the script. The first enable sends every servo to its home command. If the arm already binds at home, disconnect servo power and correct the home alignment before jogging.
+2. Enter `1` for elbow bend, `2` for wrist bend, `3` for wrist rotation, or `4` for base yaw. Enter `+` or `-` for a single command-degree step. The prompt shows the Arduino's commanded position and firmware limits. Use a protractor or reference marks to measure the physical angle.
+3. Find the range where the links move freely, with room to spare before the cardboard folds or strains. Return the joint to home before measuring the next one. Record the comfortable low and high commands, keeping home between them. Enter `q` to quit. The board holds the last position while powered.
+4. Enter the measured limits in the `JOINTS` table of [robot_arm.ino](robot_arm/robot_arm.ino) and upload it again. The row format is `{pin, minimum, home, maximum}`. Check combined motion in small increments after testing the individual joints.
+5. For 3D IK, measure the signed angle at two distinct commands within that range. Set `degrees_per_command` to the physical angle change divided by the command change. For elbow, wrist bend, and base, use the measured angle at command 90 for `angle_at_90_deg`. If neither measurement is at 90, project to it using the measured scale. For wrist rotation, record the command where the LED extends straight forward as `wrist_swivel.reference_command`.
 
 ## Run with the arm
 

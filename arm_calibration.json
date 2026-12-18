@@ -1,26 +1,27 @@
 {
-  "elbow_to_wrist_mm": null,
-  "wrist_to_led_mm": null,
+  "elbow_to_wrist_mm": 120,
   "elbow": {
-    "angle_at_90_deg": null,
+    "angle_at_90_deg": 0,
     "degrees_per_command": 1.0
   },
   "wrist": {
-    "angle_at_90_deg": null,
+    "angle_at_90_deg": 0,
     "degrees_per_command": 1.0
   },
   "hand_gain_mm": 80,
-  "roll": {
+  "wrist_swivel": {
     "reference_command": 90,
     "degrees_per_command": 1.0,
-    "led_up_mm": null,
-    "led_side_mm": null
+    "wrist_to_swivel_forward_mm": 50,
+    "wrist_to_swivel_up_mm": -30,
+    "swivel_to_led_mm": 50
   },
   "base": {
     "angle_at_90_deg": 0,
     "degrees_per_command": 1.0
   },
-  "base_to_elbow_forward_mm": null,
-  "led_side_offset_mm": null,
+  "base_to_elbow_forward_mm": 0,
+  "base_to_elbow_up_mm": 110,
+  "led_side_offset_mm": -50,
   "depth_gain_mm": 60
 }
