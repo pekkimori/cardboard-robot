@@ -4,14 +4,19 @@
 
 struct Joint {
   uint8_t pin;
-  uint8_t minimum;
-  uint8_t home;
-  uint8_t maximum;
+  // Keep the configured values wide enough to validate them before use.
+  int minimum;
+  int home;
+  int maximum;
+
+  constexpr bool validCommands() const {
+    return 0 <= minimum && minimum <= home && home <= maximum && maximum <= 180;
+  }
 };
 
-// Pin, minimum, home, maximum. Keep minimum <= home <= maximum.
+// Pin, minimum, home, maximum. Use the arm's measured clearances within 0–180.
 // The row order also defines the order of M angles and ARMED replies.
-const Joint JOINTS[] = {
+constexpr Joint JOINTS[] = {
   {3, 80, 90, 100},  // Elbow bend
   {5, 80, 90, 100},  // Wrist bend
   {6, 75, 90, 105},  // Wrist roll
@@ -19,6 +24,9 @@ const Joint JOINTS[] = {
 };
 const uint8_t JOINT_COUNT = sizeof(JOINTS) / sizeof(JOINTS[0]);
 static_assert(JOINT_COUNT == 4, "The serial protocol requires four servo angles");
+static_assert(JOINTS[0].validCommands() && JOINTS[1].validCommands() &&
+              JOINTS[2].validCommands() && JOINTS[3].validCommands(),
+              "JOINTS requires 0 <= minimum <= home <= maximum <= 180");
 
 const uint8_t LED_PIN = 8;
 const unsigned long MOVE_TIMEOUT_MS = 500;
