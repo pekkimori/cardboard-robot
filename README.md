@@ -84,7 +84,7 @@ The supplied calibration treats the measured pose as command 90 on all four serv
 
 Existing calibrations with a forward-facing roll shaft can still use `wrist_to_led_mm` for the projection along that shaft and `roll.led_up_mm` and `roll.led_side_mm` for the perpendicular offsets at `roll.reference_command`. Calibrations using `fixed_roll_command` still hold wrist rotation at that command. Both formats default to an elbow-height origin when `base_to_elbow_up_mm` is omitted.
 
-### Measure one joint at a time
+### Jog and measure the joints
 
 Run [arm_serial.py](arm_serial.py) on the computer connected to the Uno. The script can be copied on its own and requires only Python, `pyserial`, and the existing four-servo sketch. Close the webcam controller and Arduino Serial Monitor first.
 
@@ -97,9 +97,9 @@ python3 arm_serial.py --port /dev/cu.usbmodem1101
 Use the port shown by `list_ports`. On Windows, open PowerShell in the repo folder and run `py arm_serial.py --port COM4`, replacing `COM4` with the listed port. Enter the jog commands in the same PowerShell window. If you already installed the controller dependencies in `.venv`, use its Python to run the script.
 
 1. Support the arm and give the links clearance before running the script. The first enable sends every servo to its home command. If the arm already binds at home, disconnect servo power and correct the home alignment before jogging.
-2. Enter `1` for elbow bend, `2` for wrist bend, `3` for wrist rotation, or `4` for base yaw. Enter `+` or `-` for a single command-degree step. The prompt shows the Arduino's commanded position and firmware limits. Use a protractor or reference marks to measure the physical angle.
-3. Find the range where the links move freely, with room to spare before the cardboard folds or strains. Return the joint to home before measuring the next one. Record the comfortable low and high commands, keeping home between them. Enter `q` to quit. The board holds the last position while powered.
-4. Enter the measured limits in the `JOINTS` table of [robot_arm.ino](robot_arm/robot_arm.ino) and upload it again. The row format is `{pin, minimum, home, maximum}`. Check combined motion in small increments after testing the individual joints.
+2. Enter `1` for elbow bend, `2` for wrist bend, `3` for wrist rotation, or `4` for base yaw. Enter `+` or `-` for a single command-degree step, or `+5` or `-5` for five. The prompt shows the selected joint's command and firmware limits. Use a protractor or reference marks to measure the physical angle.
+3. Enter a command like `1+5 2-3` to move the elbow and wrist bend together. The jogger displays all four commands after the move. Start with small changes and leave clearance before the cardboard folds or strains. For individual joint limits, return each joint to home before measuring the next one and record the comfortable low and high commands. Press Ctrl+C to interrupt a move or enter `q` to quit at the prompt. The board holds the last position while powered.
+4. Enter the measured limits in the `JOINTS` table of [robot_arm.ino](robot_arm/robot_arm.ino) and upload it again. The row format is `{pin, minimum, home, maximum}`.
 5. For 3D IK, measure the signed angle at two distinct commands within that range. Set `degrees_per_command` to the physical angle change divided by the command change. For elbow, wrist bend, and base, use the measured angle at command 90 for `angle_at_90_deg`. If neither measurement is at 90, project to it using the measured scale. For wrist rotation, record the command where the LED extends straight forward as `wrist_swivel.reference_command`.
 
 ## Run with the arm
