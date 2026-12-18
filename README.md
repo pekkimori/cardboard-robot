@@ -1,70 +1,91 @@
-# Webcam inverse kinematics for the Arduino robot arm
+# Four-servo webcam robot arm
 
-In IK mode, hand movement starts from the arm's current pose. Move your hand right or left to change the LED target's X coordinate and up or down to change Y. The computer solves the elbow and wrist bend commands together. The elbow is the fixed origin. X and Y are in the elbow and wrist bend plane, with X right and Y up when you view that plane from the calibration side.
+The base servo turns the arm left and right. The elbow and wrist bend servos move in the same vertical plane, and the wrist roll servo twists the tip around the wrist shaft.
 
-This model assumes the **elbow and wrist bend axes are parallel**. The Z-axis wrist rotator moves in a separate plane. The supplied calibration holds Z at servo command 90 so an off-center LED stays in the same depth plane. The pin assignments are D3 for elbow, D5 for wrist bend, D6 for Z rotation, and D8 for the original small LED circuit.
+| Servo or output | Arduino Uno pin | Default commands |
+| --- | --- | --- |
+| Base rotation | D9 | 80–100° |
+| Elbow bend | D3 | 80–100° |
+| Wrist bend | D5 | 80–100° |
+| Wrist rotation (roll) | D6 | 75–105° |
+| Tip LED | D8 | On or off |
 
-## Wiring and calibration drawings
+Connect the servo signal wires to the pins above. Power the four servos from a regulated supply rated for their combined current and connect its ground to Arduino GND. Wire the tip LED with a series resistor. All servos start at command 90 unless you change the home values in [robot_arm.ino](robot_arm/robot_arm.ino).
 
-- [SG90, Arduino Uno and LED wiring](docs/sg90_wiring.png)
-- [Calibration sketch with all three motors marked](docs/ik_calibration_three_motors.png)
-- [Distance and angle reference](docs/ik_calibration_annotated.png)
+## Hand controls
 
-The downloadable packages are in [releases](releases/).
+Show one hand and press **Space** to capture its neutral position at the current arm pose. Press **Space** again to pause. **Q** or **Esc** quits. Losing hand tracking pauses the arm. Pinch thumb and index finger to turn on the LED.
+
+| Gesture | 3D IK (`--ik-3d`) | Direct control |
+| --- | --- | --- |
+| Move sideways | Move the tip along X | Bend the wrist |
+| Move up or down | Move the tip along Y | Move the elbow |
+| Move toward or away from the camera | Move the tip along Z | |
+| Tilt the palm in the image | Rotate the wrist | Rotate the wrist |
+| Pinch thumb and middle finger, keep the index finger extended, and move sideways | | Turn the base while holding the other joint commands |
+
+In 3D IK, the base and both bend joints work together to position the LED. Wrist roll follows palm tilt, and the solver accounts for any movement of the LED around the roll axis. If the requested tip and roll have no solution within the joint limits, the controller holds the last reachable commands. Keep your palm facing the camera because the depth gesture uses apparent palm size.
+
+In direct control, release the middle-finger pinch to keep the new base angle and resume control of the elbow and wrist from your hand's current pose.
 
 ## Run the preview
 
-1. In a terminal, open the extracted `robot_arm_ik` folder. Install Python 3.12 if you need a Python version that works with a [supported MediaPipe platform](https://pypi.org/project/mediapipe/#files).
-2. On macOS or Linux, run:
+Use a Python version and platform with a compatible [MediaPipe wheel](https://pypi.org/project/mediapipe/#files).
 
-   ```sh
-   python3 -m venv .venv
-   .venv/bin/python -m pip install -r requirements.txt
-   .venv/bin/python vision_controller.py --preview --ik
-   ```
+On macOS or Linux:
 
-   On Windows, run:
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python vision_controller.py --preview --ik-3d
+```
 
-   ```powershell
-   py -3 -m venv .venv
-   .venv\Scripts\python.exe -m pip install -r requirements.txt
-   .venv\Scripts\python.exe vision_controller.py --preview --ik
-   ```
+On Windows:
 
-3. Click the webcam window, show one upright hand, and press **Space**. This sets the hand origin and enables control. Press Space again to pause. **Q** or **Esc** quits. Pinch thumb and index finger to switch the LED on while pinched.
+```powershell
+py -3 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe vision_controller.py --preview --ik-3d
+```
 
-The first run downloads Google's vision model. Use `--camera 1` if you need to select a second camera. The preview uses example geometry until you supply a calibration. In its diagram the green dot is the LED position calculated from the commanded angles. The orange cross is the hand's requested target. When the target exceeds reach or joint limits, the controller holds its last reachable planar command while you bring your hand back. The Arduino also pauses if USB commands stop.
+The first run downloads Google's Hand Landmarker model. Use `--camera 1` to select a second camera. Click the preview window to give it keyboard focus. The green dot in the front and top views shows the LED position calculated from the commanded angles. The orange cross shows the hand's requested position. Omit `--ik-3d` to try direct control.
 
-## Measure the arm
+## Calibrate 3D IK
 
-Set the rotator to the position you'll use during IK. With the current Arduino sketch, all three servos home at command **90**. You can open the webcam controller without `--ik` to use the original direct controls. On first enable the board can move to its home angles immediately. Support the arm, keep wires clear, and verify the starting pose and clearances before testing.
+Fill in [arm_calibration.json](arm_calibration.json) with measurements from your arm. The model assumes a vertical base shaft, parallel elbow and wrist bend axes, and a roll shaft extending forward from the wrist bend pivot in the bend plane.
 
-Look straight at the bend plane from the side. Measure the center of the first output shaft, the center of the second output shaft, and the center of the LED as projected into that plane. If the LED is off the Z axis, keep Z at its chosen command throughout the measurements. Set the values in `arm_calibration.json`.
+At base command 90, face in the same direction as the arm. Set +Z straight ahead in the bend plane, +X to your right, and +Y up. Use the base shaft as the horizontal origin and the elbow pivot as the height origin.
 
-| Field | What to enter |
+| Field | What to measure |
 | --- | --- |
-| `elbow_to_wrist_mm` | Center of the elbow pivot to center of the wrist bend pivot, in millimeters. |
-| `wrist_to_led_mm` | Center of the wrist bend pivot to the LED center, measured in the side view at the fixed Z angle, in millimeters. |
-| `elbow.angle_at_90_deg` | With the elbow servo commanded to 90, measure the elbow-to-wrist link angle from horizontal right. Counterclockwise is positive. |
-| `wrist.angle_at_90_deg` | With the wrist bend servo commanded to 90 and Z fixed, measure the wrist-to-LED line angle from horizontal right, then subtract the elbow-to-wrist line angle. Use the equivalent angle between −180° and 180°. |
-| Each `degrees_per_command` | Start at `1.0` if increasing the servo command makes that joint's physical angle more positive, or `-1.0` if it makes it more negative. For a closer fit, divide the signed change in physical angle by the change in command measured across two known positions. |
-| `hand_gain_mm` | Tip travel for one short camera-frame dimension of hand movement. Start at 80 and lower it for finer control. |
-| `fixed_roll_command` | The Arduino's Z home command used for measuring, usually 90. The LED center must lie on the rotation shaft to use the independent palm-tilt option, enabled by setting this value to `null`. |
+| `elbow_to_wrist_mm` | Elbow pivot to wrist bend pivot, measured in the bend plane. |
+| `wrist_to_led_mm` | Distance from the wrist bend pivot to the LED measured **along** the roll shaft. Project the LED center onto the shaft to take this measurement. |
+| `elbow.angle_at_90_deg` | Angle of the elbow-to-wrist link above horizontal when the elbow command is 90. |
+| `wrist.angle_at_90_deg` | Angle of the roll shaft above horizontal when the wrist bend command is 90, minus the elbow-to-wrist link's angle above horizontal at that pose. |
+| `base.angle_at_90_deg` | Yaw at base command 90. Use 0 for the coordinate convention above. Positive yaw turns +Z toward +X. |
+| `base_to_elbow_forward_mm` | Signed distance along Z from the base shaft to the elbow pivot at zero yaw. Positive is forward. |
+| `led_side_offset_mm` | Fixed lateral offset of the bend plane from the base shaft at zero yaw. Positive is to the right. |
+| `roll.reference_command` | Wrist roll command used to measure the two LED offsets below. Start at 90. |
+| `roll.led_up_mm` | LED offset perpendicular to the roll shaft and in the bend plane, measured at the roll reference. Positive points up with the roll shaft horizontal and facing forward. |
+| `roll.led_side_mm` | LED offset from the roll shaft perpendicular to the bend plane, measured at the roll reference. Positive is to the right at zero base yaw. |
+| Each `degrees_per_command` | Signed change in the joint's physical angle divided by the change in servo command. Positive roll turns an upward offset toward the right with the shaft facing forward. |
+| `hand_gain_mm` | Tip travel for one short frame dimension of hand movement. Start at 80. |
+| `depth_gain_mm` | Depth sensitivity to apparent palm size. Start at 60. A positive value moves the tip along +Z as the hand approaches the camera. |
 
-Example of the angle convention only. If the elbow-to-wrist link points 25° above horizontal and the wrist-to-LED line points 30° below horizontal when the command for each bend joint is 90, enter `25` for the elbow and `-55` for the wrist. Use your own measurements. A slightly bent starting pose gives the solver a well-defined bend direction.
+Enter 0 for measured offsets that are zero. For example, an LED centered on the roll shaft has both `roll.led_up_mm` and `roll.led_side_mm` set to 0. An existing spatial calibration with `fixed_roll_command` still supports 3D IK at that command. To enable active wrist roll, replace that field with the `roll` object and remeasure the wrist geometry and offsets using the table.
+
+Check the model with `--preview --ik-3d --calibration arm_calibration.json` before connecting the arm.
 
 ## Run with the arm
 
-The original sketch uses the same serial protocol. If it is already uploaded, keep it. If you need it, open [robot_arm.ino](robot_arm/robot_arm.ino) in the Arduino IDE. It uses the Arduino **Servo** library.
-
-Close the Arduino IDE's Serial Monitor. Quit any preview session, then run with your board's port and your calibration. Test **Preview** with your measurements first by adding `--calibration arm_calibration.json` to the preview command.
+1. Upload [robot_arm.ino](robot_arm/robot_arm.ino) to the Uno using the Arduino IDE with the **Servo** library. Check the home positions and joint clearances. The servos move to their home commands on first enable.
+2. Close the Arduino IDE's Serial Monitor, then use the board's port in the command below. On Linux the port may be `/dev/ttyACM0`. On Windows use `.venv\Scripts\python.exe` and a port such as `COM4`.
+3. Press **Space** in the webcam window and test each motion in small steps.
 
 ```sh
-.venv/bin/python vision_controller.py --port /dev/cu.usbmodem1101 --ik --calibration arm_calibration.json
+.venv/bin/python vision_controller.py --port /dev/cu.usbmodem1101 --ik-3d --calibration arm_calibration.json
 ```
 
-Use the port listed in Arduino IDE. On Linux this may be `/dev/ttyACM0`. On Windows use `.venv\Scripts\python.exe` and a port such as `COM4`.
+For direct control, pass only `--port` and the port name. Adjust the travel limits in the sketch's `JOINTS` table. The controller reads those limits when it enables the arm. The sketch moves each servo toward its target in one-degree steps and holds the last commanded position if valid moves stop arriving.
 
-The Uno enforces the joint limits in the sketch's `JOINTS` table. Factory file defaults are 80–100° for the elbow and wrist bend, and 75–105° for the Z rotator. Start with small gestures and check clearance as both bend joints move together. The preview shows the commanded model pose, so allow for servo lag and calibration error on the physical arm.
-
-The analytic solution uses the two-link law of cosines and retains the current bend direction during a session. [Two-link inverse kinematics reference](https://motion.cs.illinois.edu/RoboticSystems/InverseKinematics.html)
+The Python controller and Arduino sketch use the same serial order. A move is `M <elbow> <wrist bend> <wrist roll> <base yaw> <LED bit>`. The `ARMED` reply reports current command, minimum, and maximum for each servo in that order.

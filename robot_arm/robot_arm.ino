@@ -9,14 +9,16 @@ struct Joint {
   uint8_t maximum;
 };
 
-// Adjust these angles to match your arm. Keep minimum <= home <= maximum.
-// Order: elbow, wrist bend, wrist rotation.
+// Pin, minimum, home, maximum. Keep minimum <= home <= maximum.
+// The row order also defines the order of M angles and ARMED replies.
 const Joint JOINTS[] = {
-  {3, 80, 90, 100},
-  {5, 80, 90, 100},
-  {6, 75, 90, 105},
+  {3, 80, 90, 100},  // Elbow bend
+  {5, 80, 90, 100},  // Wrist bend
+  {6, 75, 90, 105},  // Wrist roll
+  {9, 80, 90, 100},  // Base yaw
 };
 const uint8_t JOINT_COUNT = sizeof(JOINTS) / sizeof(JOINTS[0]);
+static_assert(JOINT_COUNT == 4, "The serial protocol requires four servo angles");
 
 const uint8_t LED_PIN = 8;
 const unsigned long MOVE_TIMEOUT_MS = 500;
@@ -34,11 +36,10 @@ uint8_t lineLength = 0;
 bool discardLine = false;
 
 void holdPosition() {
+  // Cancel pending motion and keep sending servo pulses at the last commanded angles.
   armed = false;
   digitalWrite(LED_PIN, LOW);
-  for (uint8_t i = 0; i < JOINT_COUNT; ++i) {
-    targetAngle[i] = currentAngle[i];
-  }
+  memcpy(targetAngle, currentAngle, sizeof(targetAngle));
 }
 
 void enableMotion() {
@@ -53,6 +54,7 @@ void enableMotion() {
   }
   lastCommand = millis();
   armed = true;
+  // ARMED followed by one current/minimum/maximum triplet per servo.
   Serial.print(F("ARMED"));
   for (uint8_t i = 0; i < JOINT_COUNT; ++i) {
     Serial.print(' ');
@@ -65,7 +67,7 @@ void enableMotion() {
   Serial.println();
 }
 
-// Parse exactly three angles and one LED bit, each preceded by a space.
+// M <elbow> <wrist bend> <wrist roll> <base yaw> <LED bit>
 bool parseMove(const char *cursor, uint8_t *values) {
   for (uint8_t i = 0; i <= JOINT_COUNT; ++i) {
     if (*cursor != ' ' || cursor[1] < '0' || cursor[1] > '9') {
@@ -104,6 +106,7 @@ void handleLine(const char *command) {
   for (uint8_t i = 0; i < JOINT_COUNT; ++i) {
     targetAngle[i] = constrain(values[i], JOINTS[i].minimum, JOINTS[i].maximum);
   }
+  // Acknowledge the new target immediately. The loop advances the servos on its own timer.
   digitalWrite(LED_PIN, values[JOINT_COUNT] ? HIGH : LOW);
   lastCommand = millis();
   Serial.println(F("OK"));
@@ -124,6 +127,7 @@ void readSerial() {
       if (lineLength < sizeof(line) - 1 && incoming >= 32 && incoming <= 126) {
         line[lineLength++] = char(incoming);
       } else {
+        // Drop the rest of a malformed line so its suffix cannot become a command.
         discardLine = true;
       }
     }
@@ -136,11 +140,11 @@ void setup() {
   Serial.begin(115200);
   for (uint8_t i = 0; i < JOINT_COUNT; ++i) {
     currentAngle[i] = JOINTS[i].home;
-    targetAngle[i] = currentAngle[i];
   }
 }
 
 void loop() {
+  // Stop stepping if the host stops sending valid moves, even if USB stays connected.
   if (armed && millis() - lastCommand >= MOVE_TIMEOUT_MS) {
     holdPosition();
   }
