@@ -36,12 +36,14 @@ class CardboardArmKinematicsTest(unittest.TestCase):
                   for low, high in ((80, 100), (80, 100), (75, 105), (80, 100))]
         home = (90, 90, 90, 90)
         branch = self.geometry.branch(bounds[1], home[2])
+        # Try every combination of minimum, home, and maximum commands.
         command_values = [(joint.minimum, joint.angle, joint.maximum) for joint in bounds]
         for commands in itertools.product(*command_values):
             with self.subTest(commands=commands):
                 target = self.geometry.forward(commands)
                 solution = self.geometry.solve(target, bounds, home, branch, commands[2])
                 self.assertIsNotNone(solution)
+                # Multiple command sets can reach the same tip, so compare positions.
                 self.assertTip(solution, target)
 
 
