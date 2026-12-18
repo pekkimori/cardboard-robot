@@ -122,7 +122,9 @@ def main():
             finally:
                 with suppress(serial.SerialException):
                     stop_board(port)
-    except (EOFError, KeyboardInterrupt):
+    except EOFError:
+        parser.exit(1, "Input closed. Run this command inside PowerShell or another interactive terminal.\n")
+    except KeyboardInterrupt:
         return
     except (OSError, RuntimeError, ValueError) as error:
         parser.exit(1, f"{error}\n")

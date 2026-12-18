@@ -94,7 +94,7 @@ python3 -m serial.tools.list_ports
 python3 arm_serial.py --port /dev/cu.usbmodem1101
 ```
 
-Use the port shown by `list_ports`. On Windows use `py` in place of `python3` and the listed `COM` port. If you already installed the controller dependencies in `.venv`, use its Python to run the script.
+Use the port shown by `list_ports`. On Windows, open PowerShell in the repo folder and run `py arm_serial.py --port COM4`, replacing `COM4` with the listed port. Enter the jog commands in the same PowerShell window. If you already installed the controller dependencies in `.venv`, use its Python to run the script.
 
 1. Support the arm and give the links clearance before running the script. The first enable sends every servo to its home command. If the arm already binds at home, disconnect servo power and correct the home alignment before jogging.
 2. Enter `1` for elbow bend, `2` for wrist bend, `3` for wrist rotation, or `4` for base yaw. Enter `+` or `-` for a single command-degree step. The prompt shows the Arduino's commanded position and firmware limits. Use a protractor or reference marks to measure the physical angle.
