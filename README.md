@@ -102,6 +102,14 @@ Use the port shown by `list_ports`. On Windows, open PowerShell in the repo fold
 4. Select a joint and enter `limits 75 100` to save a minimum of 75 and a maximum of 100. Enter `limits 75 100 88` to also set its startup command to 88. The limits must contain the home command and, once the servos have been enabled, the current command. Move inside the new range before narrowing it. The Uno saves the settings in EEPROM and uses them after a reset, including in webcam control. The `JOINTS` table in the sketch supplies defaults before the first save.
 5. For 3D IK, measure the signed angle at two distinct commands within that range. Set `degrees_per_command` to the physical angle change divided by the command change. For elbow, wrist bend, and base, use the measured angle at command 90 for `angle_at_90_deg`. If neither measurement is at 90, project to it using the measured scale. For wrist rotation, record the command where the LED extends straight forward as `wrist_swivel.reference_command`.
 
+### Test servo pulses at the end of travel
+
+Select a joint and jog it to the end you want to test. To test beyond command `180`, set that joint's maximum to `180` with `limits` and jog there while checking clearance. To test below command `0`, set its minimum to `0` and jog there.
+
+Enter `pulse` to switch the selected joint to pulse testing. Each `+` or `-` changes its pulse by 10 µs. The jogger shows the pulse and the test window, which extends up to 100 µs from your starting point within 500–2500 µs. A joint limit inside the normal command range still bounds the test on that side. Back off as soon as the link stops moving freely or the servo buzzes, since SG90 variants can reach their mechanical stops at different pulse widths.
+
+Enter `back` to restore the starting pulse and resume normal jogging. The Uno also restores it when you quit, press Ctrl+C, or go 10 seconds without a pulse step.
+
 ## Run with the arm
 
 1. Upload [robot_arm.ino](robot_arm/robot_arm.ino) to the Uno using the Arduino IDE with the **Servo** library. Check the home positions and joint clearances. The servos move to their home commands on first enable.

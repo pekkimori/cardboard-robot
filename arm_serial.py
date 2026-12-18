@@ -134,6 +134,33 @@ def jog_to(port, angles, step_count):
     return joints
 
 
+def pulse_test(port, selected):
+    stop_board(port)
+    port.write(f"PULSE {selected + 1}\n".encode("ascii"))
+    fields = board_reply(port)
+    if fields[:1] == [b"ERR"]:
+        print(b" ".join(fields[1:]).decode("ascii"))
+        return True
+    print("Enter + or - to test a 10 µs step, back to restore the starting pulse, or q to quit.")
+    print("The board also restores the starting pulse after 10 seconds without a step.")
+    while fields != [b"PULSE", b"OFF"]:
+        if len(fields) != 4 or fields[0] != b"PULSE":
+            raise RuntimeError("Unexpected pulse-test response. Upload the current robot_arm.ino.")
+        pulse, minimum, maximum = map(int, fields[1:])
+        action = input(f"{JOINT_NAMES[selected]} pulse {pulse} µs [{minimum}–{maximum}] > ").strip().lower()
+        if action == "q":
+            return False
+        if action == "back":
+            port.write(b"PEND\n")
+        elif action in ("+", "-"):
+            port.write(f"P{action}\n".encode("ascii"))
+        else:
+            continue
+        fields = board_reply(port)
+    print("Restored the starting pulse.")
+    return True
+
+
 def jog_joints(port):
     selected = Joint.ELBOW
     stop_board(port)
@@ -141,6 +168,7 @@ def jog_joints(port):
     print("1 Elbow bend  |  2 Wrist bend  |  3 Wrist rotation  |  4 Base yaw")
     print("Enter + or - for one degree, +5 for five, or 1+5 2-3 to move two joints together.")
     print("Enter limits MIN MAX to save new limits. Add HOME after MAX to set the startup command.")
+    print("Enter pulse to test the selected joint in microseconds.")
     print("Enter q to quit or press Ctrl+C to stop a move.")
     while True:
         joint = joints[selected]
@@ -152,6 +180,10 @@ def jog_joints(port):
             selected = JOINT_CHOICES[action]
             continue
         if not action:
+            continue
+        if action == "pulse":
+            if not pulse_test(port, selected):
+                return
             continue
         command, *arguments = action.split()
         if command == "limits":
