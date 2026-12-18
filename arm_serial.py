@@ -18,7 +18,6 @@ class Joint(IntEnum):
 
 JOINT_NAMES = ("Elbow bend", "Wrist bend", "Wrist rotation", "Base yaw")
 JOINT_CHOICES = {str(joint + 1): joint for joint in Joint}
-SIGNED_ZERO_COMMAND = 90
 STEP_INTERVAL = 0.025  # Firmware advances all moving joints once per interval.
 KEEPALIVE_INTERVAL = 0.15  # Firmware pauses after 0.5 s without a move.
 
@@ -71,32 +70,19 @@ def stop_board(port):
         port.write(b"STOP\n")
 
 
-def parse_jog(action, selected):
+def jog_offsets(action, selected):
     offsets = {}
-    targets = {}
     for token in action.split():
-        match = re.fullmatch(r"([1-4])?(?:=([+-]?[0-9]{1,3})|([+-])([0-9]{1,3})?)", token)
+        match = re.fullmatch(r"([1-4])?([+-])([0-9]{1,3})?", token)
         if match is None:
-            raise ValueError("Enter a move like -5, =-5, or 1+5 2=-3.")
-        number, absolute, direction, degrees = match.groups()
+            raise ValueError("Enter a move like +, -5, or 1+5 2-3.")
+        number, direction, degrees = match.groups()
         joint = JOINT_CHOICES.get(number, selected)
-        if joint in offsets or joint in targets:
-            raise ValueError("Use each joint once per move.")
-        if absolute is not None:
-            command = SIGNED_ZERO_COMMAND + int(absolute)
-            if not 0 <= command <= 180:
-                raise ValueError("Enter an absolute angle from -90 to 90.")
-            targets[joint] = command
-            continue
         amount = int(degrees or 1)
-        if not 1 <= amount <= 180:
-            raise ValueError("Enter a step from 1 to 180.")
+        if joint in offsets or not 1 <= amount <= 180:
+            raise ValueError("Use each joint once per move and enter a step from 1 to 180.")
         offsets[joint] = amount if direction == "+" else -amount
-    return offsets, targets
-
-
-def jog_position(joint):
-    return f"{joint.angle - SIGNED_ZERO_COMMAND:+d}° (command {joint.angle})"
+    return offsets
 
 
 def jog_to(port, angles, step_count):
@@ -124,11 +110,10 @@ def jog_joints(port):
     stop_board(port)
     print("1 Elbow bend  |  2 Wrist bend  |  3 Wrist rotation  |  4 Base yaw")
     print("Enter + or - for one degree, +5 for five, or 1+5 2-3 to move two joints together.")
-    print("Enter =-5 to set an absolute signed angle. Servo command 90 is zero.")
     print("Enter q to quit or press Ctrl+C to stop a move.")
     while True:
         joint = joints[selected]
-        action = input(f"{JOINT_NAMES[selected]} at {jog_position(joint)} [{joint.minimum}–{joint.maximum}] > ")
+        action = input(f"{JOINT_NAMES[selected]} at {joint.angle} [{joint.minimum}–{joint.maximum}] > ")
         action = action.strip().lower()
         if action == "q":
             return
@@ -138,23 +123,24 @@ def jog_joints(port):
         if not action:
             continue
         try:
-            offsets, targets = parse_jog(action, selected)
+            offsets = jog_offsets(action, selected)
         except ValueError as error:
             print(error)
             continue
 
         joints = arm_board(port)
-        requested = [targets.get(key, joint.angle + offsets.get(key, 0)) for key, joint in zip(Joint, joints)]
+        requested = [joint.angle + offsets.get(key, 0) for key, joint in zip(Joint, joints)]
         angles = [joint.limit(angle) for joint, angle in zip(joints, requested)]
         limited = [name for name, target, request in zip(JOINT_NAMES, angles, requested) if target != request]
         if limited:
             print(f"Firmware limit on {', '.join(limited)}.")
         step_count = max(abs(target - joint.angle) for target, joint in zip(angles, joints))
-        if step_count:
-            joints = jog_to(port, angles, step_count)
-        else:
+        if step_count == 0:
             stop_board(port)
-        print("  |  ".join(f"{name} {jog_position(joint)}" for name, joint in zip(JOINT_NAMES, joints)))
+            continue
+
+        joints = jog_to(port, angles, step_count)
+        print("  |  ".join(f"{name} {joint.angle}" for name, joint in zip(JOINT_NAMES, joints)))
 
 
 def main():
